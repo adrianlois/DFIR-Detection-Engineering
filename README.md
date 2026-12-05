@@ -27,12 +27,14 @@ Análisis forense de artefactos comunes y no tan comunes, técnicas anti-forense
     - [📜 Detectar peristencia de ejecutables en el registro de Windows (técnicas basadas en la matriz de *MITRE ATT\&CK*)](#-detectar-peristencia-de-ejecutables-en-el-registro-de-windows-técnicas-basadas-en-la-matriz-de-mitre-attck)
     - [📜 Artefactos de conexiones de clientes VPN](#-artefactos-de-conexiones-de-clientes-vpn)
     - [📜 Persistencia en servicios](#-persistencia-en-servicios)
+    - [📜 Detectar explotación del Print Spooler (PrintNightmare CVE-2021-1675 y CVE-2021-34527)](#-detectar-explotación-del-print-spooler-printnightmare-cve-2021-1675-y-cve-2021-34527)
     - [📜 Auditar cambios de membresía en grupos críticos (últimos 15 días)](#-auditar-cambios-de-membresía-en-grupos-críticos-últimos-15-días)
     - [📜 ¿Han eliminado el registro de eventos de Windows?](#-han-eliminado-el-registro-de-eventos-de-windows)
     - [📜 Volatility 3: clipboard](#-volatility-3-clipboard)
     - [📜 Comprobar archivos abiertos recientemente por el usuario](#-comprobar-archivos-abiertos-recientemente-por-el-usuario)
     - [📜 Analizar ficheros Windows Prefetch (.pf)](#-analizar-ficheros-windows-prefetch-pf)
     - [📜 Artefactos Adobe Acrobat: Caché de historial de PDFs abiertos recientemente](#-artefactos-adobe-acrobat-caché-de-historial-de-pdfs-abiertos-recientemente)
+    - [📜 Artefactos de impresión: documentos impresos, número de copias e impresora de destino](#-artefactos-de-impresión-documentos-impresos-número-de-copias-e-impresora-de-destino)
     - [📜 Ventana "Ejecutar" y "barra direcciones de Explorer.exe": Caché de historial de ficheros y paths visitados recientemente](#-ventana-ejecutar-y-barra-direcciones-de-explorerexe-caché-de-historial-de-ficheros-y-paths-visitados-recientemente)
     - [📜 Thumbcache Viewer](#-thumbcache-viewer)
     - [📜 Historial de pestañas sin cerrar de Notepad.exe (Win11)](#-historial-de-pestañas-sin-cerrar-de-notepadexe-win11)
@@ -119,6 +121,7 @@ Análisis forense de artefactos comunes y no tan comunes, técnicas anti-forense
     - [📜 Detectar malware que se está ejecutando desde una carpeta que no permite su acceso por error de ubicación (flujo NTFS en directorios $INDEX\_ALLOCATION)](#-detectar-malware-que-se-está-ejecutando-desde-una-carpeta-que-no-permite-su-acceso-por-error-de-ubicación-flujo-ntfs-en-directorios-index_allocation)
     - [📜 Windows Search Index: Detección de técnicas anti-forenses y evasión](#-windows-search-index-detección-de-técnicas-anti-forenses-y-evasión)
     - [📜 Deshabilitar Windows Defender para eludir la detección de AMSI en la ejecución de binarios maliciosos (renombrar MsMpEng.exe a través del registro ControlSet00X)](#-deshabilitar-windows-defender-para-eludir-la-detección-de-amsi-en-la-ejecución-de-binarios-maliciosos-renombrar-msmpengexe-a-través-del-registro-controlset00x)
+    - [📜 Detectar evasión de DLP imprimiendo a fichero: Microsoft Print to PDF, XPS y puertos locales](#-detectar-evasión-de-dlp-imprimiendo-a-fichero-microsoft-print-to-pdf-xps-y-puertos-locales)
   - [📁 Linux](#-linux-1)
     - [📜 *debugfs* para eludir alertas al ejecutar comandos o acceder a ficheros con auditoria](#-debugfs-para-eludir-alertas-al-ejecutar-comandos-o-acceder-a-ficheros-con-auditoria)
     - [📜 Detectar la ejecución de comandos de forma oculta en history](#-detectar-la-ejecución-de-comandos-de-forma-oculta-en-history)
@@ -639,6 +642,15 @@ El registro de eventos de instalación registra las actividades que se produjero
 24576: Instalación correcta de controladores WPD (Windows Portable Devices).
 ```
 
+- Eventos de impresión (PrintService)
+```
+307: Documento impreso correctamente (Operational).
+800: Trabajo enviado a la cola de impresión (Operational).
+805: Renderizado del trabajo, incluye el número de copias (Operational).
+316: Driver de impresora añadido o actualizado (Operational).
+808: El spooler no pudo cargar un módulo, posible indicio de PrintNightmare (Admin).
+```
+
 - Eventos AppLocker
 ```
 8003, 8006: Se permitió la ejecución de <Nombre de archivo> pero se habría impedido su ejecución si se hubiera aplicado la política de AppLocker.
@@ -1018,6 +1030,53 @@ Analizar ruta y parámetros del valor *"ImagePath"*.
 HKLM\SYSTEM\CurrentControlSet\Services
 ```
 
+### 📜 Detectar explotación del Print Spooler (PrintNightmare CVE-2021-1675 y CVE-2021-34527)
+
+El servicio de cola de impresión (spoolsv.exe) se ejecuta como SYSTEM y permite instalar drivers de impresora. PrintNightmare abusa de ello para cargar una DLL maliciosa como si fuera un driver, logrando ejecución remota de código o escalada local de privilegios (*MITRE ATT&CK T1068*). Sigue apareciendo en sistemas sin parchear o con Point and Print mal configurado, sobre todo en controladores de dominio con el spooler activo sin necesidad.
+
+| Evento | Log | Descripción |
+|:------:|:---:|-------------|
+| 316 | PrintService/Operational | Driver de impresora añadido o actualizado. Sospechoso si el driver es desconocido o lo añade un usuario sin privilegios |
+| 808, 4909 | PrintService/Admin | El spooler no pudo cargar un módulo (plug-in). Típico de intentos de explotación fallidos |
+
+DLLs cargadas como drivers. Revisar las recientes o las que no correspondan a un fabricante conocido:
+```
+C:\Windows\System32\spool\drivers\x64\3\
+HKLM\SYSTEM\CurrentControlSet\Control\Print\Environments\Windows x64\Drivers\Version-3\<driver>
+```
+
+Indicadores en Sysmon:
+- Event ID 1: "spoolsv.exe" como proceso padre de cmd.exe, powershell.exe o rundll32.exe.
+- Event ID 11: "spoolsv.exe" creando ficheros .dll en el directorio de drivers.
+- Event ID 7: carga de una DLL no firmada desde "spool\drivers\x64\3\".
+
+Configuración de Point and Print:
+```
+HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint
+```
+`RestrictDriverInstallationToAdministrators`
+- 0 = cualquier usuario puede instalar drivers (vulnerable)
+- 1 = solo administradores (recomendado)
+
+`NoWarningNoElevationOnInstall`
+- 0 = muestra aviso y solicita elevación (recomendado)
+- 1 = instala sin aviso ni elevación (vulnerable)
+
+Comprobación rápida con PowerShell:
+```ps
+Get-Service Spooler | Select-Object Status, StartType
+Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint" -ErrorAction SilentlyContinue
+Get-ChildItem "C:\Windows\System32\spool\drivers\x64\3" -Recurse -Filter *.dll | Sort-Object CreationTime -Descending | Select-Object -First 15 FullName, CreationTime
+```
+
+**Prevención y mitigación**: deshabilitar el spooler en controladores de dominio y servidores que no imprimen, o bloquear solo las conexiones remotas con la GPO
+
+*Plantillas administrativas > Impresoras > "Allow Print Spooler to accept client connections" > Deshabilitada*.
+```ps
+Stop-Service Spooler -Force
+Set-Service Spooler -StartupType Disabled
+```
+
 ### 📜 Auditar cambios de membresía en grupos críticos (últimos 15 días)
 
 Event IDs:
@@ -1131,6 +1190,89 @@ HKEY_USERS\<SID-USER>\Software\Adobe\Adobe Acrobat\DC\AVGeneral\cRecentFolders\c
 HKEY_CURRENT_USER\Software\Adobe\Adobe Acrobat\DC\SessionManagement\cWindowsPrev\cWin0\cTab0\cPathInfo
 HKEY_USERS\<SID-USER>\Software\Adobe\Adobe Acrobat\DC\SessionManagement\cWindowsPrev\cWin0\cTab0\cPathInfo
 ```
+
+### 📜 Artefactos de impresión: documentos impresos, número de copias e impresora de destino
+
+El servicio de cola de impresión (Print Spooler) deja rastros en los registros de eventos, el registro de Windows y el directorio de spool que permiten reconstruir qué documento se imprimió, cuántas veces y con cuántas copias, quién lo lanzó, desde qué equipo y hacia qué impresora. Hay que tener en cuenta que un trabajo registrado como impreso no demuestra por sí solo que el papel saliera de la impresora.
+
+**Preguntas clave y dónde buscarlas**
+
+| Pregunta | Artefacto | Campo o ubicación |
+|----------|-----------|-------------------|
+| ¿Qué documento se imprimió? | Evento 307 | Documento (requiere "Allow job name in event logs") |
+| ¿Cuántas veces? | Eventos 307 | Número de trabajos del mismo documento |
+| ¿Cuántas copias? | Evento 805 | Copies (mismo JobId, justo antes del 307) |
+| ¿Quién lo imprimió? | Evento 307 | Usuario |
+| ¿Desde qué equipo? | Evento 307 | Equipo de origen (en el servidor de impresión) |
+| ¿En qué impresora? | Evento 307 + registro | Impresora y puerto ➜ IP en `Standard TCP/IP Port\Ports` |
+| ¿Salió en papel o a un fichero? | Evento 307 | Puerto `PORTPROMPT:`, `FILE:` o una ruta. Ver [evasión de DLP imprimiendo a fichero](#-detectar-evasión-de-dlp-imprimiendo-a-fichero-microsoft-print-to-pdf-xps-y-puertos-locales) |
+| ¿Y si el log estaba deshabilitado? | Spool + impresora | Carving de .SPL/.SHD, log de la multifunción, PaperCut, Purview |
+
+**Registro de eventos (PrintService)**
+```
+C:\Windows\System32\winevt\Logs\Microsoft-Windows-PrintService%4Operational.evtx
+C:\Windows\System32\winevt\Logs\Microsoft-Windows-PrintService%4Admin.evtx
+```
+
+El log "Operational" está **deshabilitado por defecto** y activarlo durante la investigación no recupera las impresiones anteriores. Además, el nombre del documento puede registrarse como "Print Document" si no está habilitada la directiva *Plantillas administrativas > Impresoras > "Allow job name in event logs"*.
+```ps
+wevtutil sl Microsoft-Windows-PrintService/Operational /e:true
+```
+
+**`¿Cuántas veces se imprimió un documento?`**
+
+Cada evento 307 es un trabajo de impresión. Las copias de ese trabajo están en el evento 805 con el mismo JobId, registrado justo antes. Hojas teóricas = páginas (307) × copias (805). El JobId se reutiliza y se reinicia con el servicio, por lo que hay que correlar siempre por JobId y marca de tiempo.
+
+Correlar los eventos 307 y 805 sobre un EVTX extraído de una imagen forense:
+```ps
+$evtx = 'E:\caso\Microsoft-Windows-PrintService%4Operational.evtx'
+
+$render = Get-WinEvent -FilterHashtable @{Path=$evtx; Id=805} | ForEach-Object {
+    $d = ([xml]$_.ToXml()).Event.UserData.FirstChild
+    [pscustomobject]@{ Time=$_.TimeCreated; JobId=$d.JobId; Copies=$d.Copies }
+}
+
+Get-WinEvent -FilterHashtable @{Path=$evtx; Id=307} | ForEach-Object {
+    $d = ([xml]$_.ToXml()).Event.UserData.DocumentPrinted
+    $t = $_.TimeCreated
+    $r = $render | Where-Object { $_.JobId -eq $d.Param1 -and $_.Time -le $t -and $_.Time -ge $t.AddMinutes(-10) } |
+         Sort-Object Time -Descending | Select-Object -First 1
+    [pscustomobject]@{
+        Fecha=$t; JobId=$d.Param1; Documento=$d.Param2; Usuario=$d.Param3; EquipoOrigen=$d.Param4
+        Impresora=$d.Param5; Puerto=$d.Param6; Bytes=$d.Param7; Paginas=$d.Param8; Copias=$r.Copies
+    }
+} | Export-Csv .\impresiones.csv -NoTypeInformation -Encoding UTF8
+```
+
+**`Spooler (.SPL y .SHD)`**
+```
+C:\Windows\System32\spool\PRINTERS\*.SPL
+C:\Windows\System32\spool\PRINTERS\*.SHD
+```
+Los .SPL contienen el documento, normalmente en formato EMF (firma " EMF" en el offset 0x28), y los .SHD los metadatos del trabajo (usuario, equipo, impresora, documento y número de copias). Se eliminan al terminar el trabajo salvo que la cola tenga activado "Conservar documentos impresos", pero pueden recuperarse mediante carving en el espacio no asignado.
+
+**`Registro de Windows`**
+```
+# Impresoras instaladas, puerto y driver
+HKLM\SYSTEM\CurrentControlSet\Control\Print\Printers\<impresora>
+
+# IP de la impresora de red asociada al puerto
+HKLM\SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\<puerto>
+
+# Impresoras compartidas conectadas por el usuario (formato ",,servidor,cola")
+HKEY_USERS\<SID-USER>\Printers\Connections
+HKEY_USERS\<SID-USER>\Software\Microsoft\Windows NT\CurrentVersion\Devices
+```
+
+**`Fuentes externas al equipo`**
+- Servidor de impresión: si la impresora es compartida, sus logs PrintService suelen ser los más completos.
+- Log de trabajos de la multifunción (HP, Ricoh, Canon, Konica) o software de gestión de impresión (PaperCut, Equitrac, uniFLOW): lo más cercano a acreditar la impresión física.
+- Microsoft Purview Endpoint DLP: actividad "File printed".
+
+**Herramientas de análisis de EVTX**
+- ***EvtxECmd***: https://ericzimmerman.github.io
+- ***Hayabusa***: https://github.com/Yamato-Security/hayabusa
+- ***Chainsaw***: https://github.com/WithSecureLabs/chainsaw
 
 ### 📜 Ventana "Ejecutar" y "barra direcciones de Explorer.exe": Caché de historial de ficheros y paths visitados recientemente 
 
@@ -3430,6 +3572,42 @@ Este proceso no se puede modificar renombrándolo ya que está constantantemente
     - Cambiar `HKEY_LOCAL_MACHINE\SYSTEM\Select` > "Default" > Value: 7
     - Cambiar `HKEY_LOCAL_MACHINE\SYSTEM\Select` > "LastKnowGood" > Value: 7
 6. Reiniciar equipo.
+
+### 📜 Detectar evasión de DLP imprimiendo a fichero: Microsoft Print to PDF, XPS y puertos locales
+
+Imprimir un documento a fichero genera una copia nueva sin los metadatos del original. Un insider o actor malicioso puede usarlo para eliminar las etiquetas de confidencialidad de Office (metadatos *MSIP_Label_*), eludir las reglas DLP basadas en ellas o sacar el contenido de una aplicación que bloquea copiar y exportar.
+
+El campo "Puerto" del evento 307 (PrintService/Operational) indica si el trabajo salió hacia una impresora o hacia un fichero:
+
+| Puerto | Destino |
+|--------|---------|
+| `IP_x.x.x.x`, `WSD-...`, `USB001` | Impresora física o de red |
+| `PORTPROMPT:` | Impresora virtual que pide la ruta de destino (Print to PDF, XPS) |
+| `FILE:` | Fichero .prn |
+| `C:\ruta\fichero` o `\\servidor\recurso\fichero` | Puerto local que apunta a una ruta fija (muy sospechoso) |
+
+Buscar trabajos impresos a fichero:
+```ps
+Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PrintService/Operational'; Id=307} | ForEach-Object {
+    $d = ([xml]$_.ToXml()).Event.UserData.DocumentPrinted
+    if ($d.Param6 -match 'PORTPROMPT:|FILE:|^[A-Z]:\\|^\\\\') {
+        [pscustomobject]@{ Fecha=$_.TimeCreated; Documento=$d.Param2; Usuario=$d.Param3; Impresora=$d.Param5; Puerto=$d.Param6 }
+    }
+}
+```
+
+Puertos locales configurados en el sistema:
+```
+HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Ports
+```
+
+El evento 307 no guarda la ruta del fichero generado. Para localizarlo, buscar ficheros .pdf, .xps, .oxps o .prn creados en el mismo minuto que el evento: MFT, Sysmon Event ID 11, [archivos abiertos recientemente](#-comprobar-archivos-abiertos-recientemente-por-el-usuario) y [Windows Search Index](#-windows-search-index-archivos-windowsedb-crwl-blf-jrs).
+
+**Prevención y mitigación**: restringir la acción "Imprimir" en documentos etiquetados con Microsoft Purview Endpoint DLP (incluye impresoras virtuales) o eliminar las impresoras virtuales en equipos con información sensible.
+```ps
+Disable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features
+Disable-WindowsOptionalFeature -Online -FeatureName Printing-XPSServices-Features
+```
 
 ## 📁 Linux
 
